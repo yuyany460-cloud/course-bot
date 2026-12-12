@@ -195,9 +195,25 @@ async function pickTab(tabId) {
   return all[0];
 }
 
-async function ensureAttached(tabId) {
+// 安排（或推迟）空闲自动卸载：delayMs 内没有新命令就 detach，
+// 让标签页顶上"正在调试"的提示条消失。
+function scheduleDetach(tabId, delayMs) {
+  const key = String(tabId);
+  clearTimeout(attachTimers.get(key));
+  attachTimers.set(key, setTimeout(() => {
+    attachTimers.delete(key);
+    warmedTabs.delete(key);
+    chrome.debugger.detach({ tabId: Number(tabId) }).catch(() => {});
+  }, delayMs));
+}
+
+async function ensureAttached(tabId, holdMs = 0) {
   const target = { tabId };
   const key = String(tabId);
+  // 命令执行期间先取消空闲卸载；holdMs 是这条命令最多可能耗的毫秒数，
+  // 保证不会在命令跑一半时被 detach（截图最容易踩到）。
+  clearTimeout(attachTimers.get(key));
+  attachTimers.delete(key);
   let attached = false;
   try {
     const targets = await chrome.debugger.getTargets();
@@ -212,32 +228,31 @@ async function ensureAttached(tabId) {
         `如果这个标签页正开着开发者工具（F12），请先关掉再试。`);
     }
   }
-  // 每次使用都把自动卸载时间往后推
-  clearTimeout(attachTimers.get(key));
-  attachTimers.set(key, setTimeout(() => {
-    attachTimers.delete(key);
-    warmedTabs.delete(key);
-    chrome.debugger.detach(target).catch(() => {});
-  }, ATTACH_IDLE_MS));
+  scheduleDetach(tabId, Math.max(ATTACH_IDLE_MS, holdMs + 2000));
   return target;
 }
 
-async function send(tabId, method, params) {
-  const target = await ensureAttached(tabId);
+async function send(tabId, method, params, holdMs = 0) {
+  const target = await ensureAttached(tabId, holdMs);
   const key = String(tabId);
-  if (!warmedTabs.has(key)) {
-    // **刚 attach 上时，第一条命令常常石沉大海**——`Page.captureScreenshot` 尤其明显：
-    // 它会把超时耗满，第二条才成功。日志实测 `browser_read_element` 每次稳定 9.6~11.4 秒，
-    // 正好是"8 秒空等 + 0.2 秒成功 + 1.5 秒识别"——就是每次都吃了一次这个闷亏。
-    // （`Runtime.evaluate` 不吃这一套，所以只看见截图出问题。）
-    // 先用 Page.enable 走一个来回把通路焐热，再发真正的命令。
-    try {
-      await chrome.debugger.sendCommand(target, "Page.enable", {});
-    } catch (_) { /* 焐热失败也照发，别把命令挡在这里 */ }
-    await sleep(120);
-    warmedTabs.add(key);
+  try {
+    if (!warmedTabs.has(key)) {
+      // **刚 attach 上时，第一条命令常常石沉大海**——`Page.captureScreenshot` 尤其明显：
+      // 它会把超时耗满，第二条才成功。日志实测 `browser_read_element` 每次稳定 9.6~11.4 秒，
+      // 正好是"8 秒空等 + 0.2 秒成功 + 1.5 秒识别"——就是每次都吃了一次这个闷亏。
+      // （`Runtime.evaluate` 不吃这一套，所以只看见截图出问题。）
+      // 先用 Page.enable 走一个来回把通路焐热，再发真正的命令。
+      try {
+        await chrome.debugger.sendCommand(target, "Page.enable", {});
+      } catch (_) { /* 焐热失败也照发，别把命令挡在这里 */ }
+      await sleep(120);
+      warmedTabs.add(key);
+    }
+    return await chrome.debugger.sendCommand(target, method, params || {});
+  } finally {
+    // 命令结束后再重新计时：空闲 8 秒才卸载，不会在命令中途被 detach
+    scheduleDetach(tabId, ATTACH_IDLE_MS);
   }
-  return await chrome.debugger.sendCommand(target, method, params || {});
 }
 
 // 有的 CDP 调用会一直不返回（整页截图遇到超长/固定定位页面最常见），
@@ -600,7 +615,7 @@ async function handle(op, p) {
       const shot = (full) => {
         const opts = { format: "png" };
         if (full) opts.captureBeyondViewport = true;
-        return withTimeout(send(tabId, "Page.captureScreenshot", opts), 8000, "截图");
+        return withTimeout(send(tabId, "Page.captureScreenshot", opts, 8000), 8000, "截图");
       };
       let res;
       let fellBack = false;

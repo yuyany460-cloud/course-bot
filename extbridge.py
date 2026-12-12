@@ -31,6 +31,7 @@ import socket
 import struct
 import threading
 import time
+from collections import deque
 from typing import Any
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -38,13 +39,18 @@ DEFAULT_PORT = 8849
 # 单条命令的默认超时。截图、导航这类会慢一些，调用方可以自己传。
 DEFAULT_TIMEOUT = 30.0
 
-# 扩展那边连不上时写进来的诊断信息（走普通 HTTP GET）
-_DIAG: list[dict[str, Any]] = []
+# 扩展那边连不上时写进来的诊断信息（走普通 HTTP GET）。
+# 用 deque 限长：这是个任何人都能写的本地端点，不能让它无限涨。
+_DIAG: deque[dict[str, Any]] = deque(maxlen=200)
 _DIAG_LOCK = threading.Lock()
 
 
 class BridgeError(RuntimeError):
     """桥接不可用，或者扩展那边执行失败。"""
+
+
+class _HttpHandled(Exception):
+    """普通 HTTP 请求已经应答，不算握手失败，别写进 last_error。"""
 
 
 # --------------------------------------------------------------------------
@@ -136,22 +142,23 @@ def handshake(conn: _Conn) -> dict[str, str]:
 
     key = headers.get("sec-websocket-key")
     if not key:
-        from urllib.parse import parse_qs, unquote, urlparse
+        from urllib.parse import parse_qs, urlparse
 
         parsed = urlparse(request.split(" ")[1] if " " in request else "/")
+        # parse_qs 已经 unquote 过，别重复解码（%25 会被解坏）
         note = (parse_qs(parsed.query).get("note") or [""])[0]
         if note:
             with _DIAG_LOCK:
-                _DIAG.append({"t": time.time(), "note": unquote(note)[:500]})
+                _DIAG.append({"t": time.time(), "note": note[:500]})
         body = json.dumps({"ok": True, "websocket": False,
-                           "diagnostics": list(_DIAG[-20:])},
+                           "diagnostics": list(_DIAG)[-20:]},
                           ensure_ascii=False).encode("utf-8")
         conn.sock.sendall(
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
             b"Access-Control-Allow-Origin: *\r\n"
             + f"Content-Length: {len(body)}\r\n".encode()
             + b"Connection: close\r\n\r\n" + body)
-        raise ConnectionError("普通 HTTP 请求，已应答")
+        raise _HttpHandled("普通 HTTP 请求，已应答")
 
     accept = base64.b64encode(
         hashlib.sha1((key + GUID).encode("ascii")).digest()).decode("ascii")
@@ -205,6 +212,7 @@ class ExtensionBridge:
             self.last_error = f"端口 {self.port} 无法监听：{exc}"
             return False
         self._server = srv
+        self.last_error = ""
         self._thread = threading.Thread(target=self._accept_loop, name="autopilot-ext-bridge",
                                         daemon=True)
         self._thread.start()
@@ -223,13 +231,17 @@ class ExtensionBridge:
             self._server = None
 
     @property
+    def listening(self) -> bool:
+        return self._server is not None
+
+    @property
     def connected(self) -> bool:
         with self._client_lock:
             return self._client is not None
 
     def status(self) -> dict[str, Any]:
         with _DIAG_LOCK:
-            diag = list(_DIAG[-10:])
+            diag = list(_DIAG)[-10:]
         return {
             "listening": self._server is not None,
             "connected": self.connected,
@@ -261,6 +273,14 @@ class ExtensionBridge:
         conn = _Conn(sock)
         try:
             handshake(conn)
+        except _HttpHandled:
+            # 普通 HTTP 诊断请求，已经应答过，别覆盖 last_error
+            conn.close()
+            return
+        except (ConnectionError, OSError):
+            # 客户端连上就断（端口探测、进程退出）也是正常现象
+            conn.close()
+            return
         except Exception as exc:
             self.last_error = f"握手失败：{exc}"
             conn.close()
@@ -389,6 +409,9 @@ def bridge(port: int | None = None) -> ExtensionBridge:
             want = port if port is not None else int(os.environ.get("AUTOPILOT_EXT_PORT")
                                                     or DEFAULT_PORT)
             _BRIDGE = ExtensionBridge(port=want)
+        # 上次端口被占（另一个桥在跑）时 start() 会失败；这里再试一次，
+        # 免得占端口的进程退出后，本进程还得重启才能连上。
+        if not _BRIDGE.listening:
             _BRIDGE.start()
         return _BRIDGE
 

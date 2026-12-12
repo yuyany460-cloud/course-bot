@@ -31,8 +31,9 @@ Agent 调 `browser_debug` 时会**自动优先走扩展**，直接操作你当�
 `browser_click` / `browser_type` 产生的都是**真实鼠标键盘事件**（`isTrusted=true`），  
 Monaco / CodeMirror 这类会校验输入来源的编辑器照常能用。
 
-和 AutoPilot 之间走本地 WebSocket（默认 `ws://127.0.0.1:8849`），  
-JSON 一行一条命令。端口可以用环境变量 `AUTOPILOT_EXT_PORT` 改（两边要一致）。
+和 AutoPilot 之间走本地 WebSocket（固定 `ws://127.0.0.1:8849`），  
+JSON 一行一条命令。端口写死在扩展里；Python 侧虽然能用 `AUTOPILOT_EXT_PORT` 覆盖，  
+但扩展不会跟着变，所以保持默认 8849 就行。
 
 ## 两个已知限制
 

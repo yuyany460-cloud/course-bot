@@ -222,6 +222,8 @@ def play_until_done(bridge, target: float = 0.995, interval: float = 3.0,
     deadline = time.time() + max_minutes * 60
     stuck, last = 0, None
     no_video = 0
+    # 约 60 秒没动就重装拦截；按 interval 换算，别写死次数
+    stuck_limit = max(2, int(60 / max(interval, 0.5)))
     while time.time() < deadline:
         s = ev(bridge, VIDEO_TICK, timeout=25)
         if not isinstance(s, dict):
@@ -260,8 +262,8 @@ def play_until_done(bridge, target: float = 0.995, interval: float = 3.0,
 
         stuck = stuck + 1 if cur == last else 0
         last = cur
-        if stuck >= 6:
-            log("连续 60 秒没动，重装拦截并再拉一次")
+        if stuck >= stuck_limit:
+            log(f"连续约 {int(stuck * max(interval, 0.5))} 秒没动，重装拦截并再拉一次")
             install_guard(bridge)
             stuck = 0
         time.sleep(interval)
