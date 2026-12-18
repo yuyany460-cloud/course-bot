@@ -251,7 +251,8 @@ def play_until_done(bridge, target: float = 0.995, interval: float = 3.0,
         cur, dur = s.get("cur", 0), s.get("dur", 0)
         pct = (cur / dur) if dur else 0.0
         log(f"进度 {cur}/{dur}s = {pct*100:.1f}%  paused={s.get('paused')} "
-            f"muted={s.get('muted')} 任务点={'已完成' if s.get('done_mark') else '未完成'}")
+            f"muted={s.get('muted')} hidden={s.get('hidden')} "
+            f"任务点={'已完成' if s.get('done_mark') else '未完成'}")
         _save_state(cur=cur, dur=dur, pct=round(pct, 4), paused=s.get("paused"))
 
         if pct >= target or s.get("done_mark"):

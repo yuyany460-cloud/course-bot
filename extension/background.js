@@ -71,7 +71,9 @@ function ensureAlarm() {
 safe("alarms.onAlarm", () => chrome.alarms.onAlarm.addListener(() => {
   if (!ws || ws.readyState === WebSocket.CLOSED) connect();
 }));
-safe("tabs.onUpdated", () => chrome.tabs.onUpdated.addListener(() => {
+safe("tabs.onUpdated", () => chrome.tabs.onUpdated.addListener((tabId, info) => {
+  // 页面导航/刷新后生命周期会重置，丢掉“已焐热”标记，下次命令重新钉一次 active
+  if (info && info.status === "loading") warmedTabs.delete(String(tabId));
   if (!ws || ws.readyState === WebSocket.CLOSED) connect();
 }));
 safe("action.onClicked", () => chrome.action.onClicked.addListener(() => {
@@ -234,6 +236,12 @@ async function send(tabId, method, params) {
     try {
       await chrome.debugger.sendCommand(target, "Page.enable", {});
     } catch (_) { /* 焐热失败也照发，别把命令挡在这里 */ }
+    // 后台标签页会被节流甚至冻结；把生命周期钉在 active，CDP 轮询进度才不会卡住。
+    // 只作用于这个标签页，不切前台、不截图、不抢窗口。
+    try {
+      await chrome.debugger.sendCommand(
+        target, "Page.setWebLifecycleState", { state: "active" });
+    } catch (_) { /* 老版本没有这个命令就算了 */ }
     await sleep(120);
     warmedTabs.add(key);
   }
