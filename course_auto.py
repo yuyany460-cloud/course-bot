@@ -222,6 +222,8 @@ def play_until_done(bridge, target: float = 0.995, interval: float = 3.0,
     deadline = time.time() + max_minutes * 60
     stuck, last = 0, None
     no_video = 0
+    # 约 60 秒没动就重装拦截；按 interval 换算，别写死次数
+    stuck_limit = max(2, int(60 / max(interval, 0.5)))
     while time.time() < deadline:
         s = ev(bridge, VIDEO_TICK, timeout=25)
         if not isinstance(s, dict):
@@ -261,8 +263,8 @@ def play_until_done(bridge, target: float = 0.995, interval: float = 3.0,
 
         stuck = stuck + 1 if cur == last else 0
         last = cur
-        if stuck >= 6:
-            log("连续 60 秒没动，重装拦截并再拉一次")
+        if stuck >= stuck_limit:
+            log(f"连续约 {int(stuck * max(interval, 0.5))} 秒没动，重装拦截并再拉一次")
             install_guard(bridge)
             stuck = 0
         time.sleep(interval)
@@ -398,26 +400,37 @@ def open_quiz(bridge, wait: float = 8.0) -> dict:
     return data if isinstance(data, dict) else {"err": "抽取失败"}
 
 
-def fill(bridge, answers: dict[str, str | list[str]]) -> dict:
-    """answers: {questionId: 'A'} 或 {'ABCD'} 或 ['A','B','C','D']
+def fill(bridge, answers: dict[str, str | list[str]],
+         types: dict[str, str] | None = None) -> dict:
+    """answers: {题目id: 'A'} / {'ABCD'} / ['A','B','C','D']
 
+    题目 id 两种写法都接受：`405887060` 和 `question405887060`。
+    types 是可选的 {id: 题型}（来自 DUMP_QUIZ）；有它就不用再页面里猜多选，
+    没有时退回和 DUMP_QUIZ 一致的判定（checkbox / num_option_dx）。
     多选要一个一个点，页面用 addMultipleChoice 累加；单选/判断只点第一个。
     """
     js = _with("""
       const plan = %s;
+      const types = %s;
       const quiz = [...docs].reverse().find(d => d.querySelector('[id^=question]'));
       if (!quiz) return JSON.stringify({err: '没找到题目'});
+      const resolve = id => /^\\d+$/.test(id) ? ('question' + id) : id;
       const log = [];
-      for (const [qid, raw] of Object.entries(plan)) {
+      for (const [rawId, raw] of Object.entries(plan)) {
+        const qid = resolve(rawId);
         const q = quiz.getElementById(qid);
-        if (!q) { log.push([qid, '题目不存在']); continue; }
+        if (!q) { log.push([rawId, '题目不存在']); continue; }
+        // 题型优先用调用方给的，否则用和 DUMP_QUIZ 一致的页面特征
+        const known = types[qid] || types[rawId] || '';
+        const multi = known ? known === '多选'
+          : (!!q.querySelector('li.before-after-checkbox')
+             || !!q.querySelector('span.num_option_dx'));
         // "ABCD" / "A,B,C" / ["A","B"] 都接受：纯大写字母串按字符拆
         const sRaw = String(raw).trim();
         const wants = Array.isArray(raw) ? raw
           : (/^[A-Da-d]{2,}$/.test(sRaw) ? sRaw.toUpperCase().split('')
                                           : sRaw.split(/[,;、\\s]+/))
               .map(s => String(s).trim()).filter(Boolean);
-        const multi = !!q.querySelector('li.before-after-checkbox');
         const picked = [];
         for (const want of (multi ? wants : wants.slice(0, 1))) {
           let hit = null;
@@ -425,19 +438,20 @@ def fill(bridge, answers: dict[str, str | list[str]]) -> dict:
             const sp = li.querySelector('span.num_option, span.num_option_dx');
             if (sp && (sp.getAttribute('data') || '') === want) { hit = li; break; }
           }
-          if (!hit) { log.push([qid, '没有 data=' + want]); continue; }
+          if (!hit) { log.push([rawId, '没有 data=' + want]); continue; }
           hit.click();
           picked.push(want);
         }
-        log.push([qid, picked.join(''), 'ok']);
+        log.push([rawId, picked.join(''), 'ok']);
       }
-      const check = Object.keys(plan).map(qid => {
-        const q = quiz.getElementById(qid);
+      const check = Object.keys(plan).map(rawId => {
+        const q = quiz.getElementById(resolve(rawId));
         const inp = q && q.querySelector('input[id^=answer]');
-        return [qid, inp ? inp.value : null];
+        return [rawId, inp ? inp.value : null];
       });
       return JSON.stringify({log, check});
-    """ % json.dumps(answers, ensure_ascii=False))
+    """ % (json.dumps(answers, ensure_ascii=False),
+           json.dumps(types or {}, ensure_ascii=False)))
     r = ev(bridge, js, timeout=30)
     return r if isinstance(r, dict) else {"err": str(r)}
 
@@ -682,7 +696,8 @@ def cmd_loop(args) -> int:
                 except Exception as exc:
                     log(f"自动答题失败：{type(exc).__name__}: {exc}")
             if plan:
-                log(json.dumps(fill(bridge, plan), ensure_ascii=False))
+                types = {q["id"]: q.get("type", "") for q in qs}
+                log(json.dumps(fill(bridge, plan, types), ensure_ascii=False))
                 res = submit(bridge)
                 log(json.dumps((res.get("result") or {}), ensure_ascii=False))
                 score = ((res.get("result") or {}).get("score") or "")

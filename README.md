@@ -49,7 +49,7 @@ win.addEventListener(t, e => e.stopImmediatePropagation(), true);
 ## 用法
 
 ```bash
-# 1) 播放当前章，直到任务点达标（默认 90.5%，页面写的是 ≥90%）
+# 1) 播放当前章，直到任务点达标（默认 99.5%，实测播到 100% 才算完成）
 python course_auto.py play
 
 # 2) 切到"章节测验"并把题目抓出来（写 var/quiz.json）
@@ -69,8 +69,8 @@ python course_auto.py loop --answers '{"...":"D"}' --max-chapters 10
 
 | 参数 | 说明 |
 | --- | --- |
-| `--target` | 任务点比例，默认 `0.905`（页面写 ≥90%） |
-| `--interval` | 轮询秒数，默认 10 |
+| `--target` | 任务点比例，默认 `0.995`（页面写 ≥90%，但实测要跑满才算完成） |
+| `--interval` | 轮询秒数，默认 3（越小反应越快） |
 | `--max-minutes` | 单个视频最多等多久，默认 60 |
 | `--no-submit` | 只填不交 |
 
